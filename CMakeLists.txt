@@ -185,6 +185,13 @@ add_darling_executable(dtrace cmd/dtrace/dtrace.c)
 target_link_libraries(dtrace libdtrace IOKit)
 install(TARGETS dtrace DESTINATION libexec/darling/usr/bin)
 
+# `dtrace -C` gives the preprocessor this header by ABSOLUTE path (dt_cpp_argv:
+# -include /usr/lib/dtrace/dt_cpp.h). MEASURED: without it, `make probes.h` in a genuine Ruby 3.4.8 build died with
+# "fatal error: '/usr/lib/dtrace/dt_cpp.h' file not found" -- the normal Apple layout installs it, and the runtime
+# never did. The D scripts next to it are the ones the tool's own documentation names by that path.
+install(FILES scripts/dt_cpp.h DESTINATION libexec/darling/usr/lib/dtrace)
+install(DIRECTORY scripts/ DESTINATION libexec/darling/usr/lib/dtrace FILES_MATCHING PATTERN "*.d")
+
 add_darling_executable(lockstat cmd/lockstat/lockstat.c cmd/lockstat/sym.c)
 target_link_libraries(lockstat libdtrace)
 install(TARGETS lockstat DESTINATION libexec/darling/usr/bin)
