@@ -35,6 +35,7 @@ use File::Basename;
 use Getopt::Std;
 use Cwd;
 use Time::HiRes qw(time);
+use Tie::File;
 
 $PNAME = $0;
 $PNAME =~ s:.*/::;
@@ -42,7 +43,11 @@ $USAGE = "Usage: $PNAME [-hlqsx] [-d dir] [-f file]"
     . "[-x opt[=arg]] [file | dir ...]\n";
 ($MACH = `uname -p`) =~ s/\W*\n//;
 
-$IS_WATCH = `sw_vers -productName` =~m/^Watch OS/ ? 1 : 0;
+# Trim whitespaces and replace inner spaces with _
+($PRODUCT = `sw_vers -productName`) =~ s/^\W+|\W+$//g;
+$PRODUCT =~ s/\s+/_/g;
+
+$IS_WATCH = $PRODUCT =~m/^Watch_OS/ ? 1 : 0;
 $TIMEOUT = $IS_WATCH ? 480 : 240;
 
 # Destructive actions are enabled when SIP is not enabled
@@ -51,7 +56,19 @@ print($DESTRUCT_ON);
 $dtrace_path = '/usr/sbin/dtrace';
 @dtrace_argv = ();
 
-$DEFAULT_TEST_LIST = $MACH eq 'arm' ? 'common/NoSafetyTests.arm' : 'common/NoSafetyTests';
+# Selects test list based on following logic:
+#   1. NoSafetyTest.$PRODUCT.$MACH
+#   2. NoSafetyTest.$PRODUCT
+#   3. NoSafetyTest / NoSafetyTest.arm
+$DEFAULT_TEST_LIST = "common/NoSafetyTests.${PRODUCT}.${MACH}";
+unless (-e $DEFAULT_TEST_LIST) {
+	$DEFAULT_TEST_LIST = "common/NoSafetyTests.${PRODUCT}";
+}
+
+unless (-e $DEFAULT_TEST_LIST) {
+	$DEFAULT_TEST_LIST = $MACH eq 'arm' ? 'common/NoSafetyTests.arm' : 'common/NoSafetyTests';
+}
+
 
 $dash_path = '/bin/dash';
 
@@ -191,7 +208,8 @@ $defdir = '.';
 $bindir = '.';
 
 readtestlist($DEFAULT_TEST_LIST) if (scalar(@files) == 0);
-die $USAGE if (scalar(@files) == 0);
+$files_count = scalar(@files);
+die $USAGE if ($files_count == 0);
 
 if (!$opt_d) {
 	$opt_d = "/tmp/dtest.$$";
@@ -218,6 +236,8 @@ $ENV{'TZ'} = 'Etc/UTC';
 
 logmsg "[TEST] dtrace\n";
 logmsg "Results in $opt_d\n";
+logmsg "Total tests $files_count\n";
+
 #
 # Iterate over the set of test files specified on the command-line or located
 # by a find on "." and execute each one.  If the test file is executable, we
@@ -372,14 +392,27 @@ foreach $file (@files) {
 		    "(cd elsewhere or use -d)\n";
 	}
 
+	if ($perftest == 1 && $wexitstat == 69) {
+		# Perf tests are libdarwintest based and 69 means SKIP
+		logmsg("[SKIP] $file\n");
+		next;
+	}
+
 	if ($wexitstat != $status) {
 		fail("returned $wexitstat instead of $status");
 		next;
 	}
 
-	if (-f "$file.out" && system("cmp -s $file.out $opt_d/$pid.out") != 0) {
-		fail("stdout mismatch", "$pid.out");
-		next;
+	if (-f "$file.out") {
+		# Filter out potential SIP warnings from the output.
+		tie @lines, 'Tie::File', "$opt_d/$pid.out";
+		@lines = grep { !/system integrity protection is on/ } @lines;
+		untie @lines;
+
+		if (system("cmp -s $file.out $opt_d/$pid.out") != 0) {
+			fail("stdout mismatch", "$pid.out");
+			next;
+		}
 	}
 
 	if (-f "$file.err" && system("cmp -s $file.err $opt_d/$pid.err") != 0) {
@@ -425,19 +458,19 @@ foreach $file (@files) {
 	}
 }
 
-if (scalar(@files) > 1) {
+if ($files_count > 1) {
 	$opt_q = 0; # force final summary to appear regardless of -q option
 	my $timespent = time - $ts;
 
 	logmsg("[SUMMARY]\n");
-	logmsg("Passed: " . (scalar(@files) - $errs - $bypassed) . "\n");
+	logmsg("Passed: " . ($files_count - $errs - $bypassed) . "\n");
 
 	if ($bypassed) {
 		logmsg("Bypassed: " . $bypassed . "\n");
 	}
 
 	logmsg("Failed: " . $errs . "\n");
-	logmsg("Total: " . scalar(@files) . "\n");
+	logmsg("Total: " . $files_count . "\n");
 	logmsg("Time: "  . $timespent . "\n");
 }
 
