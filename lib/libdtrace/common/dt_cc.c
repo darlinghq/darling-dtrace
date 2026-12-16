@@ -2000,10 +2000,22 @@ dt_preproc(dtrace_hdl_t *dtp, FILE *ifp)
 	// We use clang -E and thus need to pass -o as well
 	// We do not define __STDC__, clang does that for us, so one less arg
 	char **argv = malloc(sizeof (char *) * (argc + 5));
-	FILE *tfp = tmpfile();
-	FILE *ofp = tmpfile();
+	FILE *tfp = NULL;
+	FILE *ofp = NULL;
 
-	char ipath[20], opath[20]; /* big enough for /dev/fd/ + INT_MAX + \0 */
+	/*
+	 * NAMED temporary files instead of /dev/fd/N. Apple's code passes the
+	 * preprocessor its input and output as /dev/fd/<fd> "to simplify the code by
+	 * leveraging file descriptor inheritance". Darling exposes the HOST /dev, and
+	 * /dev/fd is a symlink to /proc/self/fd, which the guest filesystem does not
+	 * provide: MEASURED, `dtrace -C` (Ruby's probes.h rule in a genuine Ruby 3.4.8
+	 * build) failed with "clang: error: no such file or directory: '/dev/fd/7'"
+	 * while the same fd read through a shell redirection worked. Temp files carry
+	 * exactly the same contract -- a copy of the script in, preprocessed text out --
+	 * without depending on a procfs view Darling does not implement.
+	 */
+	char ipath[PATH_MAX] = { 0 }, opath[PATH_MAX] = { 0 };
+	int ifd = -1, ofd = -1;
 	char verdef[32]; /* big enough for -D__SUNW_D_VERSION=0x%08x + \0 */
 	char* cpyln;
 
@@ -2016,9 +2028,31 @@ dt_preproc(dtrace_hdl_t *dtp, FILE *ifp)
 	off64_t off;
 	int c;
 
-	if (argv == NULL || ofp == NULL || tfp == NULL) {
+	if (argv == NULL) {
 		(void) dt_set_errno(dtp, errno);
 		goto err;
+	}
+
+	/*
+	 * Two named temporaries: `dtrace-cpp-in-*` receives the script copy that the
+	 * preprocessor reads, `dtrace-cpp-out-*` receives its output. Both live in
+	 * TMPDIR when it is set, and both are unlinked before returning.
+	 */
+	{
+		const char *tmpdir = getenv("TMPDIR");
+		if (tmpdir == NULL || tmpdir[0] == '\0') {
+			tmpdir = "/tmp";
+		}
+		(void) snprintf(ipath, sizeof (ipath), "%s/dtrace-cpp-in-XXXXXX", tmpdir);
+		(void) snprintf(opath, sizeof (opath), "%s/dtrace-cpp-out-XXXXXX", tmpdir);
+		if ((ifd = mkstemp(ipath)) < 0 || (tfp = fdopen(ifd, "w+")) == NULL) {
+			(void) dt_set_errno(dtp, errno);
+			goto err;
+		}
+		if ((ofd = mkstemp(opath)) < 0 || (ofp = fdopen(ofd, "w+")) == NULL) {
+			(void) dt_set_errno(dtp, errno);
+			goto err;
+		}
 	}
 
 	/*
@@ -2057,8 +2091,16 @@ dt_preproc(dtrace_hdl_t *dtp, FILE *ifp)
 	(void) fseeko(tfp, 0, SEEK_SET);
 	(void) fseeko(ifp, off, SEEK_SET);
 
-	(void) snprintf(ipath, sizeof (ipath), "/dev/fd/%d", fileno(tfp));
-	(void) snprintf(opath, sizeof (opath), "/dev/fd/%d", fileno(ofp));
+	/*
+	 * The copy is complete and flushed; the preprocessor opens the two paths by NAME,
+	 * so the FILE handles below can be closed here (the files stay until unlinked).
+	 */
+	(void) fflush(tfp);
+	(void) fclose(tfp);
+	tfp = NULL;
+	(void) fflush(ofp);
+	(void) fclose(ofp);
+	ofp = NULL;
 
 	bcopy(dtp->dt_cpp_argv, argv, sizeof (char *) * argc);
 
@@ -2125,15 +2167,29 @@ dt_preproc(dtrace_hdl_t *dtp, FILE *ifp)
 	}
 
 	free(argv);
-	(void) fclose(tfp);
-	(void) fflush(ofp);
-	(void) fseek(ofp, 0, SEEK_SET);
+	(void) unlink(ipath);
+	ofp = fopen(opath, "r");
+	(void) unlink(opath);
+	if (ofp == NULL) {
+		(void) dt_set_errno(dtp, errno);
+		return (NULL);
+	}
 	return (ofp);
 
 err:
 	free(argv);
-	(void) fclose(tfp);
-	(void) fclose(ofp);
+	if (tfp != NULL) {
+		(void) fclose(tfp);
+	}
+	if (ofp != NULL) {
+		(void) fclose(ofp);
+	}
+	if (ipath[0] != '\0') {
+		(void) unlink(ipath);
+	}
+	if (opath[0] != '\0') {
+		(void) unlink(opath);
+	}
 	return (NULL);
 }
 

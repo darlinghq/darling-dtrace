@@ -2,7 +2,7 @@
 
 ## Upstream URL
 
-https://github.com/apple-oss-distributions/dtrace/tree/dtrace-370.40.1
+https://github.com/apple-oss-distributions/dtrace/tree/dtrace-413
 
 ## Updating Source
 
