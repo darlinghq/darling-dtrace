@@ -25,7 +25,6 @@ include_directories(BEFORE
 )
 
 add_definitions(
-	-Dyydebug=
 	-DPRIVATE
 )
 
